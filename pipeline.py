@@ -13,6 +13,7 @@ Pipeline entry point.
                                   days since the last complete one
     python pipeline.py ingest-status
                                   recent runs and days that are not complete
+    python pipeline.py classify   defence research filter (table notice_defence)
     python pipeline.py transform  rebuild notices, notice_cpv and
                                   cpv_reference from the raw notices
 
@@ -23,7 +24,7 @@ import argparse
 import os
 from datetime import date
 
-from src import db, ingest, manifest, raw, transform
+from src import classify, db, ingest, manifest, raw, transform
 from src.config import load_config, project_path
 from src.ted_api import TedClient
 
@@ -76,7 +77,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=[
         "init", "to-raw", "status",
-        "ingest-backfill", "ingest-update", "ingest-status", "transform"])
+        "ingest-backfill", "ingest-update", "ingest-status", "transform",
+        "classify"])
     parser.add_argument("--start", help="first day, YYYY-MM-DD (backfill)")
     parser.add_argument("--end", help="last day, YYYY-MM-DD (default: today)")
     parser.add_argument("--force", action="store_true",
@@ -98,6 +100,28 @@ def main():
             con.close()
         for label, value in results.items():
             print(f"  {label:<48}{value:>12,}")
+        return
+
+    if args.command == "classify":
+        location = db.database_location(config)
+        print(f"Database: {location}")
+        con = db.connect(location)
+        try:
+            lo, hi = con.execute("SELECT min(publication_date), "
+                                 "max(publication_date) FROM notices").fetchone()
+            settings = config["ingest"]
+            client = TedClient(max_retries=settings["max_retries"],
+                               timeout=settings["timeout_seconds"])
+            print("Collecting TED full-text matches (only missing or recent "
+                  "months)...")
+            classify.collect_fulltext(client, con, lo, hi)
+            counts, (months, incomplete) = classify.run_classification(con)
+        finally:
+            con.close()
+        print(f"\nFull-text months: {months}, incomplete: {incomplete}")
+        print(f"Rules version {classify.RULES_VERSION}:")
+        for category, count in counts:
+            print(f"  {category:<24}{count:>12,}")
         return
 
     if args.command.startswith("ingest-"):
