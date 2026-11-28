@@ -1,0 +1,5 @@
+requests
+pycountry
+pandas
+duckdb
+streamlit

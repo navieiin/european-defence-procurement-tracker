@@ -1,0 +1,11 @@
+# Central settings. Paths are relative to the project folder.
+
+[paths]
+checkpoints = "checkpoints_v3"   # existing collector output (JSON per window)
+raw         = "data/raw"         # immutable raw layer (JSONL.gz)
+clean       = "data/clean"       # typed Parquet tables (next step)
+marts       = "data/marts"       # dashboard-ready tables (later)
+manifest    = "data/manifest.duckdb"
+
+[sources.ted]
+fields_version = "v3"            # bump when the collector's field list changes

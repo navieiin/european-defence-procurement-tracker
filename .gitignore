@@ -1,0 +1,29 @@
+# Python environment
+.venv/
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/
+.idea/
+
+# Environment variables
+.env
+
+# Generated datasets
+*.csv
+*.parquet
+*.duckdb
+*.db
+
+# Checkpoints and temporary data
+checkpoints/
+checkpoints_v3/
+data/
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
