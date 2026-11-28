@@ -9,3 +9,37 @@ manifest    = "data/manifest.duckdb"
 
 [sources.ted]
 fields_version = "v3"            # bump when the collector's field list changes
+
+[database]
+# Local file used by default. To use MotherDuck instead, set the environment
+# variables PIPELINE_DB=md:ted_pipeline and MOTHERDUCK_TOKEN=<your token>.
+path = "data/pipeline.duckdb"
+
+[ingest]
+# What is collected. Leave query_filter empty to collect every notice;
+# research filters (e.g. defence) are applied later, not here.
+# Example of a narrow scope: scope_name = "defence_ft", query_filter = "FT=defence"
+scope_name   = "all"
+query_filter = ""
+api_scope    = "ALL"        # TED search scope: ALL, ACTIVE or LATEST
+page_size    = 250
+pause_seconds = 1.0         # pause between API pages and between days
+max_retries  = 8
+timeout_seconds = 60
+refresh_days = 3            # ingest-update always re-collects the last N days
+max_consecutive_failed_days = 3
+fields = [
+    "publication-number", "notice-identifier", "notice-version",
+    "publication-date", "dispatch-date", "notice-title",
+    "buyer-name", "buyer-country", "buyer-legal-type",
+    "classification-cpv", "notice-type", "form-type", "contract-nature",
+    "procedure-type", "legal-basis", "place-of-performance",
+    "total-value", "total-value-cur",
+    "estimated-value-proc", "estimated-value-cur-proc",
+    "estimated-value-lot", "estimated-value-cur-lot",
+    "result-value-lot", "result-value-cur-lot",
+    "winner-name", "winner-selection-status",
+    "deadline-receipt-tender-date-lot",
+    "change-notice-version-identifier", "change-reason-code",
+    "modification-previous-notice-identifier",
+]
