@@ -13,6 +13,8 @@ Pipeline entry point.
                                   days since the last complete one
     python pipeline.py ingest-status
                                   recent runs and days that are not complete
+    python pipeline.py transform  rebuild notices, notice_cpv and
+                                  cpv_reference from the raw notices
 
 Run from the project folder (the one that contains checkpoints_v3).
 """
@@ -21,7 +23,7 @@ import argparse
 import os
 from datetime import date
 
-from src import db, ingest, manifest, raw
+from src import db, ingest, manifest, raw, transform
 from src.config import load_config, project_path
 from src.ted_api import TedClient
 
@@ -74,7 +76,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=[
         "init", "to-raw", "status",
-        "ingest-backfill", "ingest-update", "ingest-status"])
+        "ingest-backfill", "ingest-update", "ingest-status", "transform"])
     parser.add_argument("--start", help="first day, YYYY-MM-DD (backfill)")
     parser.add_argument("--end", help="last day, YYYY-MM-DD (default: today)")
     parser.add_argument("--force", action="store_true",
@@ -84,6 +86,19 @@ def main():
 
     config = load_config()
     paths = {name: project_path(p) for name, p in config["paths"].items()}
+
+    if args.command == "transform":
+        location = db.database_location(config)
+        print(f"Database: {location}")
+        con = db.connect(location)
+        try:
+            results = transform.run_transform(
+                con, project_path("cpv_2008_xml/cpv_2008.xml"))
+        finally:
+            con.close()
+        for label, value in results.items():
+            print(f"  {label:<48}{value:>12,}")
+        return
 
     if args.command.startswith("ingest-"):
         run_ingest_command(args, config)

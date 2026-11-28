@@ -12,7 +12,8 @@ import time
 import requests
 
 SEARCH_URL = "https://api.ted.europa.eu/v3/notices/search"
-RETRY_STATUSES = {429, 500, 502, 503, 504}
+# 501 included: TED's gateway returned it for a transient connection reset
+RETRY_STATUSES = {429, 500, 501, 502, 503, 504}
 MAX_WAIT_SECONDS = 900
 
 
