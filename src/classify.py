@@ -6,7 +6,13 @@ Evidence (each stored as its own column, so every decision is traceable):
   military_cpv     notice has a CPV code from MILITARY_CPV_PREFIXES
   security_cpv     notice has a CPV code from SECURITY_CPV_PREFIXES
   defence_buyer    a buyer name matches DEFENCE_BUYER_PATTERN
-                   (and not NOT_DEFENCE_BUYER_PATTERN)
+                   (and neither NOT_DEFENCE_BUYER_PATTERN nor
+                   SECURITY_FORCE_PATTERN)
+  security_force_buyer  a buyer is a police / gendarmerie / border-guard /
+                   interior-ministry body whose name ALSO matches the defence
+                   pattern, i.e. forces with military status (decision
+                   2026-11-28: these count as security, not defence).
+                   Ordinary police buyers are not flagged.
   defence_directive  legal basis is Directive 2009/81/EC
   fulltext_match   TED full-text search for FULLTEXT_QUERY matches the notice
                    (searches the whole notice text in all languages)
@@ -14,8 +20,9 @@ Evidence (each stored as its own column, so every decision is traceable):
 Category (first rule that applies):
   1_military            military_cpv
   2_defence_related     defence_buyer or defence_directive
-  3_security_dual_use   security_cpv (civil security/police/emergency items
-                        that may also serve defence)
+  3_security_dual_use   security_cpv or security_force_buyer (civil
+                        security/police/emergency items or buyers that may
+                        also serve defence)
   4_mentions_defence    fulltext_match only: the text mentions defence terms,
                         but no CPV, buyer or legal-basis evidence
   none                  no evidence
@@ -34,7 +41,7 @@ import pandas as pd
 
 from src.ted_api import TedApiError
 
-RULES_VERSION = "2026-11-28.1"
+RULES_VERSION = "2026-11-28.3"
 
 # Explicitly military CPV codes. A prefix covers every code below it
 # (e.g. "353" = 353xxxxx); a full 8-digit code covers only itself.
@@ -71,7 +78,7 @@ SECURITY_CPV_PREFIXES = [
 # builddatabase.py (rules v3), where they were refined on real buyer names.
 DEFENCE_BUYER_PATTERN = re.compile(
     r"defen[cs]|defes[ao]|difesa|verteidigung|forsvar|puolustus|"
-    r"obran|obron|obramb|"
+    r"\bobran|\bobron|\bobramb|"  # word start: not "Dobrany" (Czech town)
     r"armed forces|\barmy\b|\bnavy\b|air force|bundeswehr|bwi gmbh|\bfmv\b|"
     r"zbrojn|wojsk|wojenn|baza logistyczna|baza lotnictwa|milit|"
     r"armee|[ej]ercito|exercito|armada|marinha|estado[ -]?maior|forca aerea|"
@@ -89,6 +96,17 @@ NOT_DEFENCE_BUYER_PATTERN = re.compile(
     r"civil defen[cs]e|civil protection|protection civile|proteccion civil|"
     r"protezione civile|zivilschutz|flood defen[cs]e|sea defen[cs]e|"
     r"coastal defen[cs]e|consumer defen[cs]e|defensor del pueblo",
+    re.IGNORECASE,
+)
+
+# Police, gendarmerie, border guards and interior ministries, including
+# forces with military status (Guardia Civil, Romanian MAI "unitatea
+# militara" units). Checked after accent removal.
+SECURITY_FORCE_PATTERN = re.compile(
+    r"afacerilor interne|ministerul de interne|guardia civil|gendarmer|"
+    r"jandarmer|carabinieri|guardia di finanza|border guard|granicz|"
+    r"grenzschutz|politia de frontiera|\bpolic(e|ia|ja|ie|ji)\b|\bpolizei|"
+    r"\bpolitie|\bpoliisi",
     re.IGNORECASE,
 )
 
@@ -127,10 +145,24 @@ def strip_accents(text):
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
+def is_security_force_buyer(name):
+    return bool(SECURITY_FORCE_PATTERN.search(strip_accents(name or "")))
+
+
+def is_military_status_security_force(name):
+    """Police/interior bodies whose names also look like defence buyers
+    (e.g. Guardia Civil, Romanian MAI 'unitatea militara'). Only these are
+    moved to category 3; ordinary police buyers are not flagged at all."""
+    plain = strip_accents(name or "")
+    return (bool(SECURITY_FORCE_PATTERN.search(plain))
+            and bool(DEFENCE_BUYER_PATTERN.search(plain)))
+
+
 def is_defence_buyer(name):
     plain = strip_accents(name or "")
-    return bool(DEFENCE_BUYER_PATTERN.search(plain)) \
-        and not NOT_DEFENCE_BUYER_PATTERN.search(plain)
+    return (bool(DEFENCE_BUYER_PATTERN.search(plain))
+            and not NOT_DEFENCE_BUYER_PATTERN.search(plain)
+            and not SECURITY_FORCE_PATTERN.search(plain))
 
 
 def query_hash(query):
@@ -227,7 +259,10 @@ def run_classification(con, query=FULLTEXT_QUERY):
     names = con.execute(
         "SELECT DISTINCT unnest(buyer_names) AS name FROM notices").df()
     names["is_defence"] = names["name"].map(is_defence_buyer)
-    con.register("buyer_flags", names[names.is_defence][["name"]])
+    names["is_security_force"] = names["name"].map(
+        is_military_status_security_force)
+    con.register("buyer_flags",
+                 names[names.is_defence | names.is_security_force])
 
     con.execute(f"""
     CREATE OR REPLACE TABLE notice_defence AS
@@ -240,10 +275,13 @@ def run_classification(con, query=FULLTEXT_QUERY):
         FROM notice_cpv WHERE {prefix_condition(SECURITY_CPV_PREFIXES)}
         GROUP BY 1),
     buyer AS (
-        SELECT DISTINCT n.publication_number
+        SELECT n.publication_number,
+               bool_or(b.is_defence) AS defence_buyer,
+               bool_or(b.is_security_force) AS security_force_buyer
         FROM (SELECT publication_number, unnest(buyer_names) AS name
               FROM notices) n
-        JOIN buyer_flags b USING (name)),
+        JOIN buyer_flags b USING (name)
+        GROUP BY 1),
     ft AS (
         SELECT DISTINCT publication_number FROM fulltext_matches
         WHERE query_hash = '{query_hash(query)}'),
@@ -251,7 +289,9 @@ def run_classification(con, query=FULLTEXT_QUERY):
         SELECT n.publication_number,
                mil.codes AS military_cpv_codes,
                sec.codes AS security_cpv_codes,
-               buyer.publication_number IS NOT NULL AS defence_buyer,
+               coalesce(buyer.defence_buyer, false) AS defence_buyer,
+               coalesce(buyer.security_force_buyer, false)
+                   AS security_force_buyer,
                list_contains(n.legal_bases, '{DEFENCE_DIRECTIVE}')
                    AS defence_directive,
                ft.publication_number IS NOT NULL AS fulltext_match
@@ -263,7 +303,8 @@ def run_classification(con, query=FULLTEXT_QUERY):
     SELECT *,
         CASE WHEN military_cpv_codes IS NOT NULL THEN '1_military'
              WHEN defence_buyer OR defence_directive THEN '2_defence_related'
-             WHEN security_cpv_codes IS NOT NULL THEN '3_security_dual_use'
+             WHEN security_cpv_codes IS NOT NULL OR security_force_buyer
+                 THEN '3_security_dual_use'
              WHEN fulltext_match THEN '4_mentions_defence'
              ELSE 'none' END AS category,
         '{RULES_VERSION}' AS rules_version
