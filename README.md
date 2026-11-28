@@ -132,6 +132,5 @@ the category (rules in `src/classify.py`, version stored per row).
 ## Repository status
 
 The current pipeline is `pipeline.py`, `src/`, `app.py` and `tests/`.
-Earlier experimental scripts (`main.py`, `version2.py`, `ted_collector.py`,
-`builddatabase.py`, `dashboard.py` and small check scripts) are kept for
-reference and are not part of the pipeline.
+Earlier experimental scripts are kept in `archive/` for reference and are
+not part of the pipeline (see `archive/README.md`).

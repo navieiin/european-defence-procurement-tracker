@@ -75,7 +75,7 @@ SECURITY_CPV_PREFIXES = [
 ]
 
 # Matched against buyer names after accents are removed. Taken from
-# builddatabase.py (rules v3), where they were refined on real buyer names.
+# archive/builddatabase.py (rules v3), where they were refined on real buyer names.
 DEFENCE_BUYER_PATTERN = re.compile(
     r"defen[cs]|defes[ao]|difesa|verteidigung|forsvar|puolustus|"
     r"\bobran|\bobron|\bobramb|"  # word start: not "Dobrany" (Czech town)
