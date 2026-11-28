@@ -13,6 +13,8 @@ Pipeline entry point.
                                   days since the last complete one
     python pipeline.py ingest-status
                                   recent runs and days that are not complete
+    python pipeline.py update     ingest-update + transform + classify
+                                  (what the scheduled task runs)
     python pipeline.py classify   defence research filter (table notice_defence)
     python pipeline.py transform  rebuild notices, notice_cpv and
                                   cpv_reference from the raw notices
@@ -22,7 +24,9 @@ Run from the project folder (the one that contains checkpoints_v3).
 
 import argparse
 import os
-from datetime import date
+from datetime import date, datetime
+
+import duckdb
 
 from src import classify, db, ingest, manifest, raw, transform
 from src.config import load_config, project_path
@@ -73,12 +77,72 @@ def run_ingest_command(args, config):
         con.close()
 
 
+def run_transform_command(config):
+    location = db.database_location(config)
+    print(f"Database: {location}")
+    con = db.connect(location)
+    try:
+        results = transform.run_transform(
+            con, project_path("cpv_2008_xml/cpv_2008.xml"))
+    finally:
+        con.close()
+    for label, value in results.items():
+        print(f"  {label:<48}{value:>12,}")
+
+
+def run_classify_command(config):
+    location = db.database_location(config)
+    print(f"Database: {location}")
+    con = db.connect(location)
+    try:
+        lo, hi = con.execute("SELECT min(publication_date), "
+                             "max(publication_date) FROM notices").fetchone()
+        settings = config["ingest"]
+        client = TedClient(max_retries=settings["max_retries"],
+                           timeout=settings["timeout_seconds"])
+        print("Collecting TED full-text matches (only missing or recent "
+              "months)...")
+        classify.collect_fulltext(client, con, lo, hi)
+        counts, (months, incomplete) = classify.run_classification(con)
+    finally:
+        con.close()
+    print(f"\nFull-text months: {months}, incomplete: {incomplete}")
+    print(f"Rules version {classify.RULES_VERSION}:")
+    for category, count in counts:
+        print(f"  {category:<24}{count:>12,}")
+
+
+def run_update(config):
+    """ingest-update -> transform -> classify. Used by the scheduled task.
+    Exit code 0 = done, 2 = database locked (e.g. dashboard open),
+    1 = any other error (see the log)."""
+    started = datetime.now()
+    print(f"=== update started {started:%Y-%m-%d %H:%M:%S} ===")
+    steps = [
+        ("ingest-update",
+         lambda: run_ingest_command(argparse.Namespace(command="ingest-update"),
+                                    config)),
+        ("transform", lambda: run_transform_command(config)),
+        ("classify", lambda: run_classify_command(config)),
+    ]
+    for name, step in steps:
+        print(f"\n--- {name} ---", flush=True)
+        try:
+            step()
+        except duckdb.IOException as error:
+            print(f"Database is in use by another program (close the "
+                  f"dashboard). Update stopped at '{name}'.\n{error}")
+            raise SystemExit(2)
+    print(f"\n=== update finished in "
+          f"{(datetime.now() - started).seconds} s ===")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=[
         "init", "to-raw", "status",
         "ingest-backfill", "ingest-update", "ingest-status", "transform",
-        "classify"])
+        "classify", "update"])
     parser.add_argument("--start", help="first day, YYYY-MM-DD (backfill)")
     parser.add_argument("--end", help="last day, YYYY-MM-DD (default: today)")
     parser.add_argument("--force", action="store_true",
@@ -89,39 +153,16 @@ def main():
     config = load_config()
     paths = {name: project_path(p) for name, p in config["paths"].items()}
 
+    if args.command == "update":
+        run_update(config)
+        return
+
     if args.command == "transform":
-        location = db.database_location(config)
-        print(f"Database: {location}")
-        con = db.connect(location)
-        try:
-            results = transform.run_transform(
-                con, project_path("cpv_2008_xml/cpv_2008.xml"))
-        finally:
-            con.close()
-        for label, value in results.items():
-            print(f"  {label:<48}{value:>12,}")
+        run_transform_command(config)
         return
 
     if args.command == "classify":
-        location = db.database_location(config)
-        print(f"Database: {location}")
-        con = db.connect(location)
-        try:
-            lo, hi = con.execute("SELECT min(publication_date), "
-                                 "max(publication_date) FROM notices").fetchone()
-            settings = config["ingest"]
-            client = TedClient(max_retries=settings["max_retries"],
-                               timeout=settings["timeout_seconds"])
-            print("Collecting TED full-text matches (only missing or recent "
-                  "months)...")
-            classify.collect_fulltext(client, con, lo, hi)
-            counts, (months, incomplete) = classify.run_classification(con)
-        finally:
-            con.close()
-        print(f"\nFull-text months: {months}, incomplete: {incomplete}")
-        print(f"Rules version {classify.RULES_VERSION}:")
-        for category, count in counts:
-            print(f"  {category:<24}{count:>12,}")
+        run_classify_command(config)
         return
 
     if args.command.startswith("ingest-"):
